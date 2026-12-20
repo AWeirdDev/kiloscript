@@ -1,4 +1,4 @@
-use std::{io, marker::PhantomData, mem, ptr::NonNull};
+use std::{io, marker::PhantomData, mem, ops, ptr::NonNull};
 
 #[derive(Debug)]
 pub struct VirtualMemoryMapping {
@@ -42,6 +42,15 @@ impl VirtualMemoryMapping {
     }
 }
 
+// reference (handle) related
+
+impl VirtualMemoryMapping {
+    #[inline]
+    pub fn get_ref<T>(&self, block: BlockRef<T>) -> &T {
+        unsafe { block.get_ref::<T>(self) }
+    }
+}
+
 // FIXME: I don't really want rust's panic to get compiled in
 //        i think we can set the panic handler, but that's besides the point
 impl Drop for VirtualMemoryMapping {
@@ -61,18 +70,17 @@ impl Drop for VirtualMemoryMapping {
 ///
 /// It can be treated like a reference as well.
 #[derive(Clone, Copy)]
-pub struct Block {
-    pub offset: usize,
-    pub len: usize,
+pub struct UnsafeBlock {
+    offset: usize,
 }
 
-impl Block {
+impl UnsafeBlock {
     #[inline]
     pub const unsafe fn get_ptr_mut_unchecked(
         &self,
         mmap: &VirtualMemoryMapping,
     ) -> *mut u8 {
-        mmap.ptr.wrapping_add(self.offset + self.len)
+        mmap.ptr.wrapping_add(self.offset)
     }
 
     #[inline]
@@ -80,7 +88,7 @@ impl Block {
         &self,
         mmap: &VirtualMemoryMapping,
     ) -> Option<*mut u8> {
-        if self.offset + self.len > mmap.len {
+        if self.offset > mmap.len {
             None
         } else {
             Some(unsafe { self.get_ptr_mut_unchecked(mmap) })
@@ -93,6 +101,24 @@ impl Block {
             .expect("block exceeds mapped memory")
     }
 
+    #[inline]
+    pub unsafe fn maybe_get_mut<'a, T>(
+        &self,
+        mmap: &'a VirtualMemoryMapping,
+    ) -> Option<&'a mut T> {
+        self.maybe_get_ptr_mut(mmap)
+            .map(|src| unsafe { mem::transmute(src) })
+    }
+
+    #[inline]
+    pub const unsafe fn get_mut_unchecked<'a, T>(
+        &self,
+        mmap: &'a VirtualMemoryMapping,
+    ) -> &'a mut T {
+        unsafe { mem::transmute(self.get_ptr_mut_unchecked(mmap)) }
+    }
+
+    #[inline]
     pub const unsafe fn get_mut<'a, T>(
         &self,
         mmap: &'a VirtualMemoryMapping,
@@ -100,6 +126,24 @@ impl Block {
         unsafe { mem::transmute(self.get_ptr_mut(mmap)) }
     }
 
+    #[inline]
+    pub unsafe fn maybe_get_ref<'a, T>(
+        &self,
+        mmap: &'a VirtualMemoryMapping,
+    ) -> Option<&'a T> {
+        self.maybe_get_ptr_mut(mmap)
+            .map(|src| unsafe { mem::transmute(src) })
+    }
+
+    #[inline]
+    pub const unsafe fn get_ref_unchecked<'a, T>(
+        &self,
+        mmap: &'a VirtualMemoryMapping,
+    ) -> &'a T {
+        unsafe { mem::transmute(self.get_ptr_mut_unchecked(mmap)) }
+    }
+
+    #[inline]
     pub const unsafe fn get_ref<'a, T>(
         &self,
         mmap: &'a VirtualMemoryMapping,
@@ -108,9 +152,21 @@ impl Block {
     }
 }
 
+/// A reference to a block of memory mapped with [`VirtualMemoryMapping`].
+///
+/// This struct is a guarantee that it must be valid memory, and the lifetime
+/// must match.
 #[derive(Clone, Copy)]
-pub struct BlockRef<'a> {
-    _phantom: PhantomData<&'a ()>,
+pub struct BlockRef<'a, T> {
+    _phantom: PhantomData<&'a fn() -> T>,
+    block: UnsafeBlock,
+}
+
+impl<'a, T> ops::Deref for BlockRef<'a, T> {
+    type Target = UnsafeBlock;
+    fn deref(&self) -> &Self::Target {
+        &self.block
+    }
 }
 
 // impl BlockRef<'a> {}
@@ -190,6 +246,12 @@ platform_opt! {
     }
 }
 
+impl Default for Protection {
+    fn default() -> Self {
+        Self::NoAccess
+    }
+}
+
 platform_opt! {
     /// General flags.
     pub enum Flags (UnixFlagT, WindowsFlagT) {
@@ -200,7 +262,13 @@ platform_opt! {
     }
 }
 
-#[derive(Debug)]
+impl Default for Flags {
+    fn default() -> Self {
+        Self::Anonymous
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct MemoryMapOptions {
     pub protection: Protection,
     pub flags: Flags,
@@ -304,4 +372,12 @@ pub fn get_page_size() -> usize {
 #[test]
 fn test_page_size() {
     assert!(get_page_size() > 0);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_simple_map() -> Result<(), Box<dyn std::error::Error>> {
+    let mem = VirtualMemoryMapping::new(MemoryMapOptions::default())?;
+    mem.remove()?;
+    Ok(())
 }
