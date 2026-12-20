@@ -1,0 +1,6 @@
+max_width = 80
+
+# +nightly
+wrap_comments = true
+comment_width = 80
+doc_comment_code_block_width = 80

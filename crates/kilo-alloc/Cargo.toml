@@ -1,0 +1,16 @@
+[package]
+name = "kilo-alloc"
+description = "Page allocator for kiloscript"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["lib", "dylib"]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.192"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = [
+    "Win32_System_SystemInformation",
+] }
