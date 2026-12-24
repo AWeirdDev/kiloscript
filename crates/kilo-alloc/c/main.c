@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdio.h>
 
 #include "../include/kalloc.h"
 
@@ -11,5 +12,7 @@ int main(void) {
 
     int result = kalloc_destroy(alloc);
     assert(result == 0);
+
+    printf("c api ok!\n");
     return 0;
 }

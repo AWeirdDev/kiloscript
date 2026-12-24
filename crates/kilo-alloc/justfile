@@ -1,4 +1,7 @@
-test-c:
+build:
+    cargo build --release --features capi
+
+test-c: build
     mkdir -p ./build
     cc ./c/main.c ../../target/release/libkilo_alloc.a -o ./build/main
     ./build/main
