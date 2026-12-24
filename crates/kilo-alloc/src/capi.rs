@@ -1,5 +1,5 @@
 use core::{
-    ffi,
+    ffi, mem,
     ptr::{NonNull, null_mut},
 };
 
@@ -113,7 +113,9 @@ impl<T> Boxed<T> {
     }
 
     pub fn into_raw(x: Boxed<T>) -> *mut T {
-        x.inner.as_ptr()
+        let ptr = x.inner.as_ptr();
+        mem::forget(x);
+        ptr
     }
 
     #[inline]
