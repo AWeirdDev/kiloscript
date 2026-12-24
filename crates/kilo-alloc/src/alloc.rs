@@ -1,4 +1,6 @@
-use std::{io, ptr::NonNull};
+use crate::io;
+
+use core::ptr::NonNull;
 
 use crate::wrapper::{
     Flags, MemoryMapOptions, Protection, VirtualMemoryMapping, get_page_size,

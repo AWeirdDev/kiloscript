@@ -1,0 +1,4 @@
+test-c:
+    mkdir -p ./build
+    cc ./c/main.c ../../target/release/libkilo_alloc.a -o ./build/main
+    ./build/main

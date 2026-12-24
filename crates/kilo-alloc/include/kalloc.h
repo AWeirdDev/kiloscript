@@ -27,11 +27,13 @@ typedef enum {
 
 typedef struct kalloc kalloc_t;
 
+// TASK(20261224-135038)
 kalloc_t* kalloc_new(size_t pages);
 void* kalloc_alloc(kalloc_t* __KALLOC_RESTRICT kalloc, size_t size,
                    int* __KALLOC_RESTRICT err_out);
 size_t kalloc_get_mark(kalloc_t* kalloc);
-size_t kalloc_rewind(kalloc_t* kalloc, size_t mark);
+void kalloc_rewind(kalloc_t* kalloc, size_t mark);
 int kalloc_trim(kalloc_t* kalloc);
+int kalloc_destroy(kalloc_t* kalloc);
 
 #endif /* KALLOC_H */

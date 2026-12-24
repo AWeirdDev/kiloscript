@@ -1,4 +1,5 @@
-use std::{io, ptr::NonNull};
+use crate::io;
+use core::ptr::NonNull;
 
 /// Virtual memory mapping.
 #[derive(Debug)]
@@ -74,13 +75,12 @@ impl VirtualMemoryMapping {
     }
 }
 
-// FIXME: I don't really want rust's panic to get compiled in
-//        i think we can set the panic handler, but that's besides the point
 impl Drop for VirtualMemoryMapping {
     fn drop(&mut self) {
         match self.unmap() {
             Ok(_) => (),
             Err(sys_err) => {
+                // TASK(20261224-150545)
                 panic!("failed to decommit pages: {sys_err:?}");
             }
         }
@@ -201,7 +201,8 @@ pub struct MemoryMapOptions {
 
 #[cfg(unix)]
 mod unix {
-    use std::{ffi, io, ptr};
+    use crate::io;
+    use core::{ffi, ptr};
 
     use super::{MemoryMapOptions, Protection};
 
@@ -292,21 +293,30 @@ pub fn get_page_size() -> io::Result<usize> {
 
 // == utilities
 
-#[test]
-fn test_page_size() {
-    assert!(get_page_size().unwrap() > 0);
-}
+#[cfg(test)]
+mod tests {
+    // yes thank you
+    extern crate std;
+    use std::boxed::Box;
 
-#[test]
-#[cfg(unix)]
-fn test_simple_map() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = VirtualMemoryMapping::new(
-        MemoryMapOptions::builder()
-            .offset(0)
-            .flags(Flags::Anonymous)
-            .protection(Protection::NoAccess)
-            .len(10)
-            .build(),
-    )?;
-    Ok(())
+    use super::*;
+
+    #[test]
+    fn test_page_size() {
+        assert!(get_page_size().unwrap() > 0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_simple_map() -> Result<(), Box<dyn std::error::Error>> {
+        let _ = VirtualMemoryMapping::new(
+            MemoryMapOptions::builder()
+                .offset(0)
+                .flags(Flags::Anonymous)
+                .protection(Protection::NoAccess)
+                .len(10)
+                .build(),
+        )?;
+        Ok(())
+    }
 }
