@@ -1,20 +1,29 @@
-use std::{io, marker::PhantomData, mem, ops, ptr::NonNull};
+use std::{io, ptr::NonNull};
 
+/// Virtual memory mapping.
 #[derive(Debug)]
 pub struct VirtualMemoryMapping {
-    ptr: *mut u8,
+    ptr: NonNull<u8>,
     len: usize,
 }
 
 impl VirtualMemoryMapping {
+    #[inline]
     pub fn new(options: MemoryMapOptions) -> io::Result<Self> {
         #[cfg(unix)]
         {
             let len = options.len;
-            unsafe { unix::memory_map(options) }.map(|ptr| Self { ptr, len })
+            unsafe { unix::memory_map(options) }.map(|ptr| Self {
+                // FIXME: should we make it a part of some kind of an error instead?
+                ptr: NonNull::new(ptr).expect(
+                    "got NULL after mmap when creating VirtualMemoryMapping",
+                ),
+                len,
+            })
         }
     }
 
+    #[inline]
     pub fn set_protection(
         &mut self,
         len: usize,
@@ -22,32 +31,46 @@ impl VirtualMemoryMapping {
     ) -> io::Result<()> {
         #[cfg(unix)]
         {
-            unsafe { unix::set_protection(self.ptr, len, protection) }
+            unsafe { unix::set_protection(self.ptr.as_ptr(), len, protection) }
         }
+    }
+
+    pub fn trim(&self, offset: usize, len: usize) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            let start = unsafe { self.ptr.add(offset) };
+            unsafe {
+                unix::memory_map(
+                    MemoryMapOptions::builder()
+                        .addr(start)
+                        .flags(Flags::UnixFixedAnonymous)
+                        .protection(Protection::NoAccess)
+                        .len(len)
+                        .offset(0)
+                        .build(),
+                )?;
+            }
+
+            Ok(())
+        }
+    }
+
+    #[inline]
+    pub const fn as_ptr(&self) -> NonNull<u8> {
+        self.ptr
+    }
+
+    #[inline]
+    pub const fn size(&self) -> usize {
+        self.len
     }
 
     #[inline]
     fn unmap(&mut self) -> io::Result<()> {
-        //                   ^^^^ needs to be exclusive
         #[cfg(unix)]
         {
-            unsafe { unix::remove_memory_map(self.ptr, self.len) }
+            unsafe { unix::remove_memory_map(self.ptr.as_ptr(), self.len) }
         }
-    }
-
-    /// Removes the mapping.
-    #[inline]
-    pub fn remove(mut self) -> io::Result<()> {
-        self.unmap()
-    }
-}
-
-// reference (handle) related
-
-impl VirtualMemoryMapping {
-    #[inline]
-    pub fn get_ref<T>(&self, block: BlockRef<T>) -> &T {
-        unsafe { block.get_ref::<T>(self) }
     }
 }
 
@@ -63,115 +86,6 @@ impl Drop for VirtualMemoryMapping {
         }
     }
 }
-
-// block ==
-
-/// A memory block.
-///
-/// It can be treated like a reference as well.
-#[derive(Clone, Copy)]
-pub struct UnsafeBlock {
-    offset: usize,
-}
-
-impl UnsafeBlock {
-    #[inline]
-    pub const unsafe fn get_ptr_mut_unchecked(
-        &self,
-        mmap: &VirtualMemoryMapping,
-    ) -> *mut u8 {
-        mmap.ptr.wrapping_add(self.offset)
-    }
-
-    #[inline]
-    pub const fn maybe_get_ptr_mut(
-        &self,
-        mmap: &VirtualMemoryMapping,
-    ) -> Option<*mut u8> {
-        if self.offset > mmap.len {
-            None
-        } else {
-            Some(unsafe { self.get_ptr_mut_unchecked(mmap) })
-        }
-    }
-
-    #[inline]
-    pub const fn get_ptr_mut(&self, mmap: &VirtualMemoryMapping) -> *mut u8 {
-        self.maybe_get_ptr_mut(mmap)
-            .expect("block exceeds mapped memory")
-    }
-
-    #[inline]
-    pub unsafe fn maybe_get_mut<'a, T>(
-        &self,
-        mmap: &'a VirtualMemoryMapping,
-    ) -> Option<&'a mut T> {
-        self.maybe_get_ptr_mut(mmap)
-            .map(|src| unsafe { mem::transmute(src) })
-    }
-
-    #[inline]
-    pub const unsafe fn get_mut_unchecked<'a, T>(
-        &self,
-        mmap: &'a VirtualMemoryMapping,
-    ) -> &'a mut T {
-        unsafe { mem::transmute(self.get_ptr_mut_unchecked(mmap)) }
-    }
-
-    #[inline]
-    pub const unsafe fn get_mut<'a, T>(
-        &self,
-        mmap: &'a VirtualMemoryMapping,
-    ) -> &'a mut T {
-        unsafe { mem::transmute(self.get_ptr_mut(mmap)) }
-    }
-
-    #[inline]
-    pub unsafe fn maybe_get_ref<'a, T>(
-        &self,
-        mmap: &'a VirtualMemoryMapping,
-    ) -> Option<&'a T> {
-        self.maybe_get_ptr_mut(mmap)
-            .map(|src| unsafe { mem::transmute(src) })
-    }
-
-    #[inline]
-    pub const unsafe fn get_ref_unchecked<'a, T>(
-        &self,
-        mmap: &'a VirtualMemoryMapping,
-    ) -> &'a T {
-        unsafe { mem::transmute(self.get_ptr_mut_unchecked(mmap)) }
-    }
-
-    #[inline]
-    pub const unsafe fn get_ref<'a, T>(
-        &self,
-        mmap: &'a VirtualMemoryMapping,
-    ) -> &'a T {
-        unsafe { mem::transmute(self.get_ptr_mut(mmap)) }
-    }
-}
-
-/// A reference to a block of memory mapped with [`VirtualMemoryMapping`].
-///
-/// This struct is a guarantee that it must be valid memory, and the lifetime
-/// must match.
-#[derive(Clone, Copy)]
-pub struct BlockRef<'a, T> {
-    _phantom: PhantomData<&'a fn() -> T>,
-    block: UnsafeBlock,
-}
-
-impl<'a, T> ops::Deref for BlockRef<'a, T> {
-    type Target = UnsafeBlock;
-    fn deref(&self) -> &Self::Target {
-        &self.block
-    }
-}
-
-// impl BlockRef<'a> {}
-
-// == block
 
 // ffi ==
 
@@ -257,8 +171,12 @@ platform_opt! {
     pub enum Flags (UnixFlagT, WindowsFlagT) {
         Shared    => (libc::MAP_SHARED, win::FILE_MAP_WRITE),
         Private   => (libc::MAP_PRIVATE, win::FILE_MAP_COPY),
-        Anonymous => (libc::MAP_ANONYMOUS, win::MEM_COMMIT),
+        Anonymous => (libc::MAP_ANONYMOUS | libc::MAP_PRIVATE, win::MEM_COMMIT),
         NoReserve => (libc::MAP_NORESERVE, win::MEM_RESERVE),
+        UnixFixedAnonymous => (
+            libc::MAP_FIXED | libc::MAP_ANONYMOUS | libc::MAP_PRIVATE,
+            usize::MAX // note: this is a placeholder!
+        ),
     }
 }
 
@@ -268,7 +186,7 @@ impl Default for Flags {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, bon::Builder)]
 pub struct MemoryMapOptions {
     pub protection: Protection,
     pub flags: Flags,
@@ -305,7 +223,7 @@ mod unix {
                 len,
                 protection.value(),
                 flags.value(),
-                -1,
+                -1, // fd
                 offset as _,
             )
         };
@@ -352,8 +270,13 @@ mod unix {
     }
 
     #[inline]
-    pub fn get_page_size() -> usize {
-        unsafe { libc::sysconf(libc::_SC_PAGESIZE) as _ }
+    pub fn get_page_size() -> io::Result<usize> {
+        let res = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if res == -1 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(res as usize)
+        }
     }
 }
 
@@ -362,7 +285,7 @@ mod unix {
 // utilities ==
 
 #[inline]
-pub fn get_page_size() -> usize {
+pub fn get_page_size() -> io::Result<usize> {
     #[cfg(unix)]
     unix::get_page_size()
 }
@@ -371,13 +294,19 @@ pub fn get_page_size() -> usize {
 
 #[test]
 fn test_page_size() {
-    assert!(get_page_size() > 0);
+    assert!(get_page_size().unwrap() > 0);
 }
 
 #[test]
 #[cfg(unix)]
 fn test_simple_map() -> Result<(), Box<dyn std::error::Error>> {
-    let mem = VirtualMemoryMapping::new(MemoryMapOptions::default())?;
-    mem.remove()?;
+    let _ = VirtualMemoryMapping::new(
+        MemoryMapOptions::builder()
+            .offset(0)
+            .flags(Flags::Anonymous)
+            .protection(Protection::NoAccess)
+            .len(10)
+            .build(),
+    )?;
     Ok(())
 }

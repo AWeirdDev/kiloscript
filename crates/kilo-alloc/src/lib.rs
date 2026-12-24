@@ -1,4 +1,8 @@
 mod alloc;
-mod wrapper;
 
-pub use wrapper::*;
+pub use alloc::{AllocError, RewindAlloc};
+
+// #[cfg(feature = "capi")]
+pub mod capi;
+
+pub mod wrapper;

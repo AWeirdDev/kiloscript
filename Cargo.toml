@@ -3,7 +3,8 @@ name = "kiloscript"
 version = "0.1.0"
 edition = "2024"
 
-[dependencies]
-
 [workspace]
 members = ["crates/kilo-alloc"]
+
+[workspace.dependencies]
+bon = "3.11.0"
