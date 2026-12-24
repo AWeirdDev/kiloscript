@@ -218,15 +218,38 @@ mod unix {
         }: MemoryMapOptions,
     ) -> io::Result<*mut u8> {
         let result = unsafe {
-            libc::mmap(
-                addr.map_or(ptr::null_mut(), ptr::NonNull::as_ptr)
-                    as *mut ffi::c_void,
-                len,
-                protection.value(),
-                flags.value(),
-                -1, // fd
-                offset as _,
-            )
+            #[cfg(not(miri))]
+            {
+                // miri:
+                // error: unsupported operation:
+                // Miri does not support calls to mmap/mprotect with protections other
+                // than PROT_READ and PROT_READ|PROT_WRITE
+                libc::mmap(
+                    addr.map_or(ptr::null_mut(), ptr::NonNull::as_ptr)
+                        as *mut ffi::c_void,
+                    len,
+                    protection.value(),
+                    flags.value(),
+                    -1, // fd
+                    offset as _,
+                )
+            }
+            #[cfg(miri)]
+            {
+                let _ = (flags, protection); // unused
+
+                // note: memory won't be freed!
+                // but that's the workaround. pretty sure your computer has more ram than i do
+                libc::mmap(
+                    addr.map_or(ptr::null_mut(), ptr::NonNull::as_ptr)
+                        as *mut ffi::c_void,
+                    len,
+                    Protection::ReadWrite.value(),
+                    crate::wrapper::Flags::Anonymous.value(),
+                    -1, // fd
+                    offset as _,
+                )
+            }
         };
         if result == libc::MAP_FAILED {
             Err(io::Error::last_os_error())
