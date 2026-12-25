@@ -1,6 +1,6 @@
 use crate::io;
 
-use core::ptr::NonNull;
+use core::{alloc::Layout, ptr::NonNull};
 
 use crate::wrapper::{
     Flags, MemoryMapOptions, Protection, VirtualMemoryMapping, get_page_size,
@@ -35,11 +35,19 @@ impl RewindAlloc {
         })
     }
 
-    pub fn allocate(&mut self, size: usize) -> Result<NonNull<u8>, AllocError> {
-        let end = self
+    pub fn allocate(
+        &mut self,
+        layout: Layout,
+    ) -> Result<NonNull<u8>, AllocError> {
+        let cursor = self.buf.as_ptr().as_ptr().wrapping_add(self.offset);
+        let start = self
             .offset
-            .checked_add(size)
+            .checked_add(cursor.align_offset(layout.align()))
             .ok_or(AllocError::AddressOverflow)?;
+        let end = start
+            .checked_add(layout.size())
+            .ok_or(AllocError::AddressOverflow)?;
+
         if end > self.buf.size() {
             return Err(AllocError::OutOfMemory);
         }

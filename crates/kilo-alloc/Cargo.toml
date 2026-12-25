@@ -22,3 +22,4 @@ windows-sys = { version = "0.101.0", features = [
 
 [features]
 capi = []
+collections = []

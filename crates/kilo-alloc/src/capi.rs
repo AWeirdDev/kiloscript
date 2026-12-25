@@ -1,30 +1,40 @@
-use core::{
-    ffi, mem,
-    ptr::{NonNull, null_mut},
-};
+use core::{alloc, ffi, mem::MaybeUninit, ptr::null_mut};
 
-use crate::{AllocError, RewindAlloc, io};
+use crate::{AllocError, RewindAlloc};
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kalloc_new(pages: usize) -> *mut ffi::c_void {
-    let alloc = match RewindAlloc::new_pages(pages)
-        .and_then(|alloc| Boxed::new(alloc))
-    {
-        Ok(a) => a,
-        Err(_) => return null_mut(),
-    };
-
-    Boxed::into_raw(alloc) as _
+pub extern "C" fn kalloc_new(
+    pages: usize,
+    out: *mut OpaqueRewindAlloc,
+) -> ffi::c_int {
+    match RewindAlloc::new_pages(pages) {
+        Ok(a) => {
+            unsafe { out.cast::<RewindAlloc>().write(a) };
+            0
+        }
+        Err(_) => -1,
+    }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kalloc_alloc(
-    kalloc: *mut ffi::c_void,
+    kalloc: *mut OpaqueRewindAlloc,
     size: usize,
+    align: usize,
     error_out: *mut ffi::c_int,
 ) -> *mut ffi::c_void {
-    let rewind_alloc = unsafe { get_rewind_alloc(kalloc) };
-    match rewind_alloc.allocate(size) {
+    let rewind_alloc = unsafe { OpaqueRewindAlloc::ref_from_ptr(kalloc) };
+    let layout = match alloc::Layout::from_size_align(size, align) {
+        Ok(res) => res,
+        Err(_) => {
+            unsafe {
+                *error_out = KallocError::LayoutError as ffi::c_int;
+            };
+            return null_mut();
+        }
+    };
+
+    match rewind_alloc.allocate(layout) {
         Ok(ptr) => ptr.as_ptr() as _,
         Err(err) => {
             let out = match err {
@@ -41,22 +51,22 @@ pub extern "C" fn kalloc_alloc(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kalloc_get_mark(kalloc: *mut ffi::c_void) -> usize {
-    let rewind_alloc = unsafe { get_rewind_alloc(kalloc) };
+pub extern "C" fn kalloc_get_mark(kalloc: *mut OpaqueRewindAlloc) -> usize {
+    let rewind_alloc = unsafe { OpaqueRewindAlloc::ref_from_ptr(kalloc) };
     rewind_alloc.get_mark()
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kalloc_rewind(kalloc: *mut ffi::c_void, mark: usize) {
-    let rewind_alloc = unsafe { get_rewind_alloc(kalloc) };
+pub extern "C" fn kalloc_rewind(kalloc: *mut OpaqueRewindAlloc, mark: usize) {
+    let rewind_alloc = unsafe { OpaqueRewindAlloc::ref_from_ptr(kalloc) };
     unsafe {
         rewind_alloc.rewind(mark);
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kalloc_trim(kalloc: *mut ffi::c_void) -> ffi::c_int {
-    let rewind_alloc = unsafe { get_rewind_alloc(kalloc) };
+pub extern "C" fn kalloc_trim(kalloc: *mut OpaqueRewindAlloc) -> ffi::c_int {
+    let rewind_alloc = unsafe { OpaqueRewindAlloc::ref_from_ptr(kalloc) };
     match rewind_alloc.trim() {
         Ok(()) => 0,
         Err(_) => -1,
@@ -64,83 +74,75 @@ pub extern "C" fn kalloc_trim(kalloc: *mut ffi::c_void) -> ffi::c_int {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kalloc_destroy(kalloc: *mut ffi::c_void) -> ffi::c_int {
-    let _ = match unsafe { Boxed::from_raw(kalloc) } {
-        Some(a) => a,
-        None => return -1,
-    };
-    0
+pub extern "C" fn kalloc_destroy(kalloc: *mut OpaqueRewindAlloc) {
+    unsafe { kalloc.cast::<RewindAlloc>().drop_in_place() }
+    // drop
 }
 
 #[repr(C)]
+#[non_exhaustive]
 pub enum KallocError {
     Io = -1,
     OutOfMemory = -2,
     AddressOverflow = -3,
+    LayoutError = -4,
 }
 
 // utils ==
 
-unsafe fn get_rewind_alloc(
-    target: *mut ffi::c_void,
-) -> &'static mut RewindAlloc {
-    unsafe { &mut *(target as *mut RewindAlloc) }
+const OPAQUE_SIZE: usize = size_of::<RewindAlloc>();
+type OpaqueData = [u8; OPAQUE_SIZE];
+
+#[repr(C, align(8))]
+pub struct OpaqueRewindAlloc {
+    inner: MaybeUninit<OpaqueData>, // it MAY have padding, we dont know
 }
 
-#[doc(alias = "Box")]
-pub struct Boxed<T> {
-    inner: NonNull<T>,
-}
+const _: () = {
+    assert!(size_of::<OpaqueRewindAlloc>() >= size_of::<RewindAlloc>());
+    assert!(align_of::<OpaqueRewindAlloc>() >= align_of::<RewindAlloc>());
 
-impl<T> Boxed<T> {
-    const _0: () = {
-        assert!(align_of::<T>() <= align_of::<libc::max_align_t>());
-    };
-    pub fn new(x: T) -> io::Result<Self> {
-        // HACK: it seems like if you remove this line, rust won't actually
-        // evaluate it. this tricks rustc into thinking it's actually being used
-        let _check = Self::_0;
+    // C header compatibility
+    // FIXME: is there a better way other than a header generator?
+    assert!(size_of::<RewindAlloc>() == size_of::<*mut u8>() * 5);
+    assert!(align_of::<RewindAlloc>() >= align_of::<*mut u8>());
+};
 
-        let raw = unsafe { libc::malloc(size_of::<T>()) };
-        let slot = match NonNull::new(raw) {
-            Some(ptr) => ptr.cast::<T>(),
-            None => return Err(io::Error::last_os_error()),
-        };
+impl OpaqueRewindAlloc {
+    pub fn new(inner: RewindAlloc) -> Self {
+        let mut raw = MaybeUninit::<OpaqueData>::uninit();
         unsafe {
-            slot.write(x);
-        };
-        Ok(Self { inner: slot })
-    }
-
-    pub fn into_raw(x: Boxed<T>) -> *mut T {
-        let ptr = x.inner.as_ptr();
-        mem::forget(x);
-        ptr
+            raw.as_mut_ptr().cast::<RewindAlloc>().write(inner);
+        }
+        Self { inner: raw }
     }
 
     #[inline]
-    pub unsafe fn from_raw(raw: *mut T) -> Option<Self> {
-        Some(Self {
-            inner: NonNull::new(raw)?,
-        })
-    }
-}
-
-impl<T> core::ops::Deref for Boxed<T> {
-    type Target = T;
-    fn deref(&self) -> &Self::Target {
-        unsafe { self.inner.as_ref() }
-    }
-}
-
-impl<T> Drop for Boxed<T> {
-    fn drop(&mut self) {
-        // drop
-        let _ = unsafe { self.inner.as_ptr().read() };
-
-        unsafe {
-            libc::free(self.inner.as_ptr() as *mut ffi::c_void);
+    pub fn uninit() -> Self {
+        Self {
+            inner: MaybeUninit::uninit(),
         }
+    }
+
+    pub unsafe fn ref_from_ptr(
+        ptr: *mut OpaqueRewindAlloc,
+    ) -> &'static mut RewindAlloc {
+        unsafe { &mut *(ptr as *mut RewindAlloc) }
+    }
+
+    pub unsafe fn from_raw(raw: *mut OpaqueRewindAlloc) -> Self {
+        unsafe { raw.read() }
+    }
+}
+
+impl Drop for OpaqueRewindAlloc {
+    fn drop(&mut self) {
+        unsafe {
+            self.inner
+                .as_mut_ptr()
+                .cast::<RewindAlloc>()
+                .drop_in_place()
+        };
     }
 }
 

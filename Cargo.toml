@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = ["crates/kilo-alloc"]
+members = ["crates/kilo-alloc", "crates/kilo-ctok"]
 
 [workspace.dependencies]
 bon = "3.11.0"
